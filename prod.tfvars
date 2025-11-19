@@ -5,6 +5,8 @@ product="SRE"
 terraform_prefix="tfg"
 description="Created via Terraform"
 kmsAlias = "sre/grafana"
+domain = "example.com"  # Change this to your actual domain
+aws_region = "us-east-2"
 
 whiteListIP = [
 		"0.0.0.0/0", #ALL

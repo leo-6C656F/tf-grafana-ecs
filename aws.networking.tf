@@ -78,7 +78,7 @@ resource "aws_internet_gateway" "gw" {
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-# CREEATE ROUTE TABLE
+# CREATE ROUTE TABLE
 # ---------------------------------------------------------------------------------------------------------------------
 resource "aws_route_table" "second_rt" {
  vpc_id = aws_vpc.main.id
@@ -113,6 +113,24 @@ resource "aws_lb_target_group" "target_group" {
   protocol              = "HTTP"
   target_type           = "ip"
   vpc_id                = aws_vpc.main.id
+  deregistration_delay  = 30
+
+  health_check {
+    enabled             = true
+    healthy_threshold   = 2
+    unhealthy_threshold = 3
+    timeout             = 5
+    interval            = 30
+    path                = "/api/health"
+    protocol            = "HTTP"
+    matcher             = "200"
+  }
+
+  stickiness {
+    type            = "lb_cookie"
+    cookie_duration = 86400  # 24 hours
+    enabled         = true
+  }
 }
 
 
@@ -153,7 +171,7 @@ resource "aws_lb_listener" "http" {
 #  CREATE AN ACM CERTIFICATE
 # ---------------------------------------------------------------------------------------------------------------------
 resource "aws_acm_certificate" "ssl_certificate" {
-  domain_name       = "example.com"
+  domain_name       = var.domain
   validation_method = "DNS"
   lifecycle {
     create_before_destroy = true

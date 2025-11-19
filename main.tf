@@ -18,7 +18,7 @@ terraform {
 #AWS SPECIFIC INFORMATION
 # ---------------------------------------------------------------------------------------------------------------------
 provider "aws" {
-	region = "us-east-2"
+	region = var.aws_region
   shared_credentials_files = ["$HOME/.aws/credentials"]
 
     default_tags {

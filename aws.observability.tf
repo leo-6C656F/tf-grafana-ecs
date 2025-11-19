@@ -1,6 +1,15 @@
 # ---------------------------------------------------------------------------------------------------------------------
-# CREATE AN ELASTIC FILE SYSTEM (NFS) TO PROVIDE PERMANENT STORAGE FOR GRAFANA 
-# *** NOT WORKING AT THE MOMENT ***
+# CREATE AN ELASTIC FILE SYSTEM (NFS) TO PROVIDE PERMANENT STORAGE FOR GRAFANA
+#
+# STATUS: Currently disabled - requires additional ECS task definition configuration
+#
+# TODO: To enable EFS persistent storage:
+# 1. Uncomment the volume configuration in aws_ecs_task_definition below
+# 2. Add mountPoints to the container definition
+# 3. Test Grafana can write to /var/lib/grafana
+#
+# Without EFS, Grafana data (dashboards, users, etc.) will be stored in RDS PostgreSQL
+# which provides persistence. EFS is only needed for file uploads or provisioning.
 # ---------------------------------------------------------------------------------------------------------------------
 
 resource "aws_efs_file_system" "ecs_service_storage" {
@@ -70,6 +79,14 @@ resource "aws_ecs_task_definition" "grafana" {
 		essential = true
 
 		volumesFrom  = []
+		# TODO: Uncomment to enable EFS mount
+		# mountPoints = [
+		#   {
+		#     sourceVolume  = "grafana-storage"
+		#     containerPath = "/var/lib/grafana"
+		#     readOnly      = false
+		#   }
+		# ]
 		portMappings = [
 			{
 			  containerPort = 3000
@@ -78,7 +95,7 @@ resource "aws_ecs_task_definition" "grafana" {
 			},
 		],
 		# ---------------------------------------------------------------------------------------------------------------------
-		# SECRETE ENVIRONMENT VARIABLES THAT ARE STORED IN SSM, THIS IS WHERE THE DB PWD IS STORED AND ENTERED
+		# SECRET ENVIRONMENT VARIABLES THAT ARE STORED IN SSM, THIS IS WHERE THE DB PWD IS STORED AND ENTERED
 		# ---------------------------------------------------------------------------------------------------------------------
 		secrets = [
 			{
@@ -91,16 +108,16 @@ resource "aws_ecs_task_definition" "grafana" {
 		# ---------------------------------------------------------------------------------------------------------------------
 		environment = [
 			{
-				name = "GF_SERVER_DOMAIN" 
-				value= "example.com"
+				name = "GF_SERVER_DOMAIN"
+				value= var.domain
 			},
 			{
-				name = "GF_SERVER_ROOT_URL" 
-				value= "https://example.com/"
-			},			
+				name = "GF_SERVER_ROOT_URL"
+				value= "https://${var.domain}/"
+			},
 			{
-				name = "GF_DATABASE_HOST" 
-				value= "hostname:5432"
+				name = "GF_DATABASE_HOST"
+				value= aws_db_instance.grafana-db.endpoint
 			},
 			{
 				name = "GF_DATABASE_TYPE" 
@@ -135,13 +152,26 @@ resource "aws_ecs_task_definition" "grafana" {
 			"options": {
 				"awslogs-create-group": "true",
 				"awslogs-group": "/ecs/Grafana",
-				"awslogs-region": "us-east-2",
+				"awslogs-region": "${var.aws_region}",
 				"awslogs-stream-prefix": "ecs"
 			},
 			"secretOptions": []
 		}
     },
   ])
+
+  # TODO: Uncomment to enable EFS persistent storage
+  # volume {
+  #   name = "grafana-storage"
+  #   efs_volume_configuration {
+  #     file_system_id     = aws_efs_file_system.ecs_service_storage.id
+  #     transit_encryption = "ENABLED"
+  #     authorization_config {
+  #       access_point_id = aws_efs_access_point.ecs_service_access_point.id
+  #       iam             = "DISABLED"
+  #     }
+  #   }
+  # }
 }
 
 
@@ -153,10 +183,13 @@ resource "aws_ecs_service" "grafana" {
   cluster         = aws_ecs_cluster.grafana_cluster.id
   task_definition = aws_ecs_task_definition.grafana.arn
   enable_ecs_managed_tags = true
-  desired_count    = 1
+  desired_count    = 2  # Increased from 1 for high availability
   launch_type      = "FARGATE"
-  platform_version = "1.4.0" 
-  
+  platform_version = "1.4.0"
+
+  # Enable service discovery and health checks
+  health_check_grace_period_seconds = 60
+
   network_configuration {
     subnets         = concat(aws_subnet.public_subnets.*.id)
     security_groups = [aws_security_group.ecs_service_security_group.id]
@@ -169,7 +202,74 @@ resource "aws_ecs_service" "grafana" {
     container_port   = 3000
   }
 
+  # Deployment configuration for rolling updates
+  deployment_configuration {
+    maximum_percent         = 200
+    minimum_healthy_percent = 100
+    deployment_circuit_breaker {
+      enable   = true
+      rollback = true
+    }
+  }
 
+  # Ensure tasks are spread across availability zones
+  ordered_placement_strategy {
+    type  = "spread"
+    field = "attribute:ecs.availability-zone"
+  }
+
+  # Prevent service from being destroyed while tasks are running
+  lifecycle {
+    ignore_changes = [desired_count]  # Allow auto-scaling to manage this
+  }
+}
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# AUTO-SCALING FOR ECS SERVICE
+# ---------------------------------------------------------------------------------------------------------------------
+resource "aws_appautoscaling_target" "ecs_target" {
+  max_capacity       = 4
+  min_capacity       = 2
+  resource_id        = "service/${aws_ecs_cluster.grafana_cluster.name}/${aws_ecs_service.grafana.name}"
+  scalable_dimension = "ecs:service:DesiredCount"
+  service_namespace  = "ecs"
+}
+
+# Auto-scaling policy based on CPU utilization
+resource "aws_appautoscaling_policy" "ecs_cpu_policy" {
+  name               = "grafana-cpu-autoscaling"
+  policy_type        = "TargetTrackingScaling"
+  resource_id        = aws_appautoscaling_target.ecs_target.resource_id
+  scalable_dimension = aws_appautoscaling_target.ecs_target.scalable_dimension
+  service_namespace  = aws_appautoscaling_target.ecs_target.service_namespace
+
+  target_tracking_scaling_policy_configuration {
+    predefined_metric_specification {
+      predefined_metric_type = "ECSServiceAverageCPUUtilization"
+    }
+    target_value       = 70.0
+    scale_in_cooldown  = 300
+    scale_out_cooldown = 60
+  }
+}
+
+# Auto-scaling policy based on memory utilization
+resource "aws_appautoscaling_policy" "ecs_memory_policy" {
+  name               = "grafana-memory-autoscaling"
+  policy_type        = "TargetTrackingScaling"
+  resource_id        = aws_appautoscaling_target.ecs_target.resource_id
+  scalable_dimension = aws_appautoscaling_target.ecs_target.scalable_dimension
+  service_namespace  = aws_appautoscaling_target.ecs_target.service_namespace
+
+  target_tracking_scaling_policy_configuration {
+    predefined_metric_specification {
+      predefined_metric_type = "ECSServiceAverageMemoryUtilization"
+    }
+    target_value       = 80.0
+    scale_in_cooldown  = 300
+    scale_out_cooldown = 60
+  }
 }
 
 

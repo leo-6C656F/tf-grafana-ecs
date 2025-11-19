@@ -1,5 +1,7 @@
 # ---------------------------------------------------------------------------------------------------------------------
-# IP ALLOWLIST FOR WAF 
+# IP ALLOWLIST FOR WAF
+# WARNING: By default, 0.0.0.0/0 allows all traffic. Update whiteListIP in prod.tfvars
+# to restrict access to specific IP addresses for production use.
 # ---------------------------------------------------------------------------------------------------------------------
 resource "aws_wafv2_ip_set" "ip_allow" {
   name               = "ip-allow"
@@ -47,6 +49,52 @@ resource "aws_wafv2_web_acl" "WafWebAcl" {
     }
   }
 
+  # AWS Managed Rule: Common Rule Set for common threats
+  rule {
+    name     = "AWS-AWSManagedRulesCommonRuleSet"
+    priority = 2
+
+    override_action {
+      none {}
+    }
+
+    statement {
+      managed_rule_group_statement {
+        vendor_name = "AWS"
+        name        = "AWSManagedRulesCommonRuleSet"
+      }
+    }
+
+    visibility_config {
+      cloudwatch_metrics_enabled = true
+      metric_name                = "AWSManagedRulesCommonRuleSetMetric"
+      sampled_requests_enabled   = true
+    }
+  }
+
+  # AWS Managed Rule: Known Bad Inputs
+  rule {
+    name     = "AWS-AWSManagedRulesKnownBadInputsRuleSet"
+    priority = 3
+
+    override_action {
+      none {}
+    }
+
+    statement {
+      managed_rule_group_statement {
+        vendor_name = "AWS"
+        name        = "AWSManagedRulesKnownBadInputsRuleSet"
+      }
+    }
+
+    visibility_config {
+      cloudwatch_metrics_enabled = true
+      metric_name                = "AWSManagedRulesKnownBadInputsRuleSetMetric"
+      sampled_requests_enabled   = true
+    }
+  }
+
 depends_on = [
     aws_cloudwatch_log_group.WafWebAclLoggroup
   ]
@@ -59,7 +107,8 @@ depends_on = [
 # ---------------------------------------------------------------------------------------------------------------------
 resource "aws_cloudwatch_log_group" "WafWebAclLoggroup" {
   name              = "aws-waf-logs-grafana-wafv2-web-acl"
-  retention_in_days = 1
+  retention_in_days = 30  # Increased from 1 day for better audit trail
+  kms_key_id        = aws_kms_key.this.arn  # Encrypt logs at rest
 }
 
 

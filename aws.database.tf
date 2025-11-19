@@ -9,7 +9,7 @@ resource "random_string" "grafana-db-password" {
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-#S ECURTY GROUP - ALLOW INBOUD ACCESS TO DATABASE, ALLOW INBOUD ACCESS
+# SECURITY GROUP - ALLOW INBOUND ACCESS TO DATABASE
 # ---------------------------------------------------------------------------------------------------------------------
 resource "aws_security_group" "grafana-db-sg" {
   vpc_id      = aws_vpc.main.id
@@ -65,4 +65,27 @@ resource "aws_db_instance" "grafana-db" {
   vpc_security_group_ids = [aws_security_group.grafana-db-sg.id]
   username               = "grafana"
   password               = random_string.grafana-db-password.result
+
+  # Security: Enable encryption at rest
+  storage_encrypted      = true
+  kms_key_id            = aws_kms_key.this.arn
+
+  # Security: Enable deletion protection for production
+  deletion_protection    = false  # Set to true for production
+
+  # Backup configuration
+  backup_retention_period = 7
+  backup_window          = "03:00-04:00"
+  maintenance_window     = "mon:04:00-mon:05:00"
+
+  # Performance Insights
+  performance_insights_enabled    = true
+  performance_insights_kms_key_id = aws_kms_key.this.arn
+  performance_insights_retention_period = 7
+
+  # Enable auto minor version upgrades
+  auto_minor_version_upgrade = true
+
+  # Enable CloudWatch logs exports
+  enabled_cloudwatch_logs_exports = ["postgresql", "upgrade"]
 }
